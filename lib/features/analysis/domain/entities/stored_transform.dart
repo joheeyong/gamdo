@@ -64,6 +64,16 @@ class StoredTransform {
         paramsComment: paramsComment,
       );
 
+  /// 보정 값만 바꾼 사본 (결과 다듬기). 톤 커브 제어점 등 나머지는 그대로다.
+  StoredTransform withParams(Map<String, dynamic> params) => StoredTransform(
+        version: version,
+        params: params,
+        autoEdits: autoEdits,
+        regionParams: regionParams,
+        toneCurvePoints: toneCurvePoints,
+        paramsComment: paramsComment,
+      );
+
   /// 화면 슬라이더·요청에 쓰는 형태.
   TransformParams get transformParams => TransformParams.fromJson(params);
 

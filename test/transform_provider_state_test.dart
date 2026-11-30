@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gamdo/core/providers/style_profile_provider.dart';
+import 'package:gamdo/core/network/api_exception.dart';
 import 'package:gamdo/core/services/analytics_service.dart';
 import 'package:gamdo/core/services/image_service.dart';
 import 'package:gamdo/features/analysis/di/analysis_providers.dart';
@@ -108,6 +109,14 @@ class _FakeAnalysisRepository implements AnalysisRepository {
   Future<void> updateStoredAutoEdits(
       int recordId, Map<String, dynamic>? autoEdits) async {}
 
+  /// updateStoredParams가 받은 값 (기록 id → 값).
+  final storedParams = <int, Map<String, dynamic>>{};
+
+  @override
+  Future<void> updateStoredParams(
+          int recordId, Map<String, dynamic> params) async =>
+      storedParams[recordId] = params;
+
   @override
   Future<List<String>> fetchReferenceImages(String userId) async {
     referenceFetches++;
@@ -125,6 +134,8 @@ class _FakeAnalysisRepository implements AnalysisRepository {
 }
 
 class _FakeTransformRepository implements TransformRepository {
+  /// 다음 applyManualTransform 한 번의 결과 (늦게 오는 응답 흉내). 취소 토큰은 무시한다.
+  Future<Map<String, dynamic>> Function()? nextManual;
   TransformParams? lastParams;
   Map<String, dynamic>? lastRegionParams;
   bool fail = false;
@@ -142,8 +153,39 @@ class _FakeTransformRepository implements TransformRepository {
   }) async {
     lastParams = params;
     lastRegionParams = regionParams;
+    final delayed = nextManual;
+    if (delayed != null) {
+      nextManual = null;
+      return delayed();
+    }
     if (fail) throw Exception('network');
     return {'success': true, 'image_base64': base64Encode([9, 9, 9])};
+  }
+
+  /// refine이 돌려줄 결과. 기본은 밝기만 0.1 올린다.
+  Future<RefineResult> Function(TransformParams params, String request)
+      nextRefine = (params, request) async => RefineResult(
+            params: params.copyWith(brightness: params.brightness + 0.1),
+            changed: const ['brightness'],
+            comment: '밝게 했어요',
+          );
+  List<String>? lastRefineHistory;
+  bool? lastRefineReshape;
+
+  @override
+  Future<RefineResult> refine({
+    required Uint8List resultImage,
+    required TransformParams params,
+    required String request,
+    required String userId,
+    List<String> history = const [],
+    bool reshapeEnabled = true,
+    bool skinRetouchEnabled = true,
+    CancelToken? cancelToken,
+  }) {
+    lastRefineHistory = history;
+    lastRefineReshape = reshapeEnabled;
+    return nextRefine(params, request);
   }
 }
 
@@ -225,6 +267,47 @@ void main() {
     expect(state().toneCurvePoints, isNull);
     expect(state().paramsComment, isNull);
     expect(state().params.brightness, 0.0);
+  });
+
+  test('이전 사진의 보정 적용 응답이 늦게 와도 새 사진 결과를 덮어쓰지 않는다', () async {
+    analysisRepo.next = (f, t) async => _result('/saved/a.jpg', bytes: [1, 1, 1]);
+    await notifier().analyzeAndTransform(File('/picked/a.jpg'));
+
+    final late = Completer<Map<String, dynamic>>();
+    transformRepo.nextManual = () => late.future;
+    final pending = notifier()
+        .applyManual(File('/picked/a.jpg'), state().params.copyWith(brightness: 0.3));
+    await Future<void>.delayed(Duration.zero);
+    expect(state().status, TransformStatus.applyingManual);
+
+    analysisRepo.next = (f, t) async => _result('/saved/b.jpg', bytes: [4, 4, 4]);
+    await notifier().analyzeAndTransform(File('/picked/b.jpg'));
+
+    late.complete({'success': true, 'image_base64': base64Encode([7, 7, 7])});
+    await pending;
+
+    expect(state().transformedImageBytes, [4, 4, 4]);
+    expect(state().status, TransformStatus.ready);
+  });
+
+  test('이전 슬라이더 요청이 나중에 실패해도 새 요청 상태에 오류를 띄우지 않는다', () async {
+    analysisRepo.next = (f, t) async => _result('/saved/a.jpg');
+    await notifier().analyzeAndTransform(File('/picked/a.jpg'));
+
+    final late = Completer<Map<String, dynamic>>();
+    transformRepo.nextManual = () => late.future;
+    final first = notifier()
+        .applyManual(File('/picked/a.jpg'), state().params.copyWith(brightness: 0.3));
+    await Future<void>.delayed(Duration.zero);
+    expect(transformRepo.nextManual, isNull, reason: '첫 요청이 늦은 응답을 가져갔어야 한다');
+    await notifier()
+        .applyManual(File('/picked/a.jpg'), state().params.copyWith(brightness: 0.5));
+
+    late.completeError(Exception('network'));
+    await first;
+
+    expect(state().errorMessage, isNull);
+    expect(state().transformedImageBytes, [9, 9, 9]);
   });
 
   test('피부 보정이 꺼져 있으면 분석에 false를, 슬라이더 미리보기엔 피부 값 0을 보낸다',
@@ -559,6 +642,166 @@ void main() {
       notifier().cancelAutoTransform();
       expect(await future, isNull);
       expect(events, ['analysis_start']);
+    });
+  });
+
+  group('결과 다듬기', () {
+    final photo = File('/picked/a.jpg');
+
+    Future<void> analyze() async {
+      analysisRepo.next = (f, t) async => _result(
+            '/saved/a.jpg',
+            params: {
+              'brightness': 0.2,
+              'tone_curve_points': [
+                [0.0, 0.1],
+                [1.0, 0.9],
+              ],
+            },
+          );
+      await notifier().analyzeAndTransform(photo);
+    }
+
+    test('고친 값으로 원본에서 다시 그리고 기록에 남긴다', () async {
+      await analyze();
+      await notifier().refine(photo, '좀 더 밝게');
+
+      expect(state().status, TransformStatus.ready);
+      expect(state().params.brightness, closeTo(0.3, 1e-9));
+      expect(transformRepo.lastParams!.brightness, closeTo(0.3, 1e-9));
+      expect(state().transformedImageBytes, [9, 9, 9]);
+      expect(state().refineComment, '밝게 했어요');
+      expect(state().refineHistory, ['좀 더 밝게']);
+      final stored = analysisRepo.storedParams[1]!;
+      expect(stored['brightness'], closeTo(0.3, 1e-9));
+      // 톤 커브 제어점을 잃지 않는다 — 다시 열었을 때 같은 사진이 나와야 한다
+      expect(stored['tone_curve_points'], isNotNull);
+      expect(events, contains('refine'));
+    });
+
+    test('다시 그리기가 실패하면 다듬기 전 값으로 돌리고 기록에 남기지 않는다', () async {
+      await analyze();
+      transformRepo.fail = true;
+      await notifier().refine(photo, '좀 더 밝게');
+
+      expect(state().status, TransformStatus.ready);
+      expect(state().params.brightness, closeTo(0.2, 1e-9));
+      expect(state().refineUndo, isEmpty);
+      expect(state().refineHistory, isEmpty);
+      expect(state().refineComment, isNull);
+      expect(state().errorMessage, isNotNull);
+      expect(state().transformedImageBytes, [1, 2, 3]);
+      expect(analysisRepo.storedParams[1], isNull);
+    });
+
+    test('되돌리기 다시 그리기가 실패하면 지금 값을 유지하고 기록도 그대로 둔다', () async {
+      await analyze();
+      await notifier().refine(photo, '좀 더 밝게');
+      final stored = Map.of(analysisRepo.storedParams[1]!);
+      transformRepo.fail = true;
+      await notifier().undoRefine(photo);
+
+      expect(state().params.brightness, closeTo(0.3, 1e-9));
+      expect(state().refineUndo, hasLength(1));
+      expect(state().refineHistory, ['좀 더 밝게']);
+      expect(state().errorMessage, isNotNull);
+      expect(analysisRepo.storedParams[1], stored);
+    });
+
+    test('다시 그리는 사이 다른 사진을 열면 그 기록에 다듬은 값을 쓰지 않는다', () async {
+      await analyze();
+      final late = Completer<Map<String, dynamic>>();
+      transformRepo.nextManual = () => late.future;
+      final refining = notifier().refine(photo, '좀 더 밝게');
+      for (var i = 0; i < 5 && transformRepo.nextManual != null; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(transformRepo.nextManual, isNull);
+
+      analysisRepo.next = (f, t) async => _result('/saved/b.jpg', bytes: [4, 4, 4]);
+      await notifier().analyzeAndTransform(File('/picked/b.jpg'));
+      final storedBefore = Map.of(analysisRepo.storedParams);
+      late.complete({'success': true, 'image_base64': base64Encode([7, 7, 7])});
+      await refining;
+
+      expect(state().transformedImageBytes, [4, 4, 4]);
+      // 버려진 다듬기가 새 사진의 기록에 값을 쓰면 안 된다
+      expect(analysisRepo.storedParams, storedBefore);
+    });
+
+    test('앞선 요청을 맥락으로 넘기고 설정을 따른다', () async {
+      await analyze();
+      await notifier().refine(photo, '따뜻하게');
+      await notifier().refine(photo, '조금 더');
+      expect(transformRepo.lastRefineHistory, ['따뜻하게']);
+      expect(transformRepo.lastRefineReshape, isFalse); // 기본은 꺼짐
+      expect(state().refineHistory, ['따뜻하게', '조금 더']);
+    });
+
+    test('되돌리기는 AI 없이 직전 값으로 다시 그린다', () async {
+      await analyze();
+      await notifier().refine(photo, '밝게');
+      await notifier().undoRefine(photo);
+
+      expect(state().params.brightness, closeTo(0.2, 1e-9));
+      expect(transformRepo.lastParams!.brightness, closeTo(0.2, 1e-9));
+      expect(state().refineUndo, isEmpty);
+      expect(state().refineHistory, isEmpty);
+      expect(analysisRepo.storedParams[1]!['brightness'], closeTo(0.2, 1e-9));
+    });
+
+    test('바꿀 것이 없으면 값을 그대로 두고 이유를 보여 준다', () async {
+      await analyze();
+      transformRepo.nextRefine = (params, request) async => RefineResult(
+            params: params,
+            unsupported: '자르기는 할 수 없어요',
+          );
+      final drawsBefore = transformRepo.lastParams;
+      await notifier().refine(photo, '잘라줘');
+
+      expect(state().status, TransformStatus.ready);
+      expect(state().refineUnsupported, '자르기는 할 수 없어요');
+      expect(state().refineUndo, isEmpty);
+      expect(identical(transformRepo.lastParams, drawsBefore), isTrue);
+      expect(analysisRepo.storedParams, isEmpty);
+    });
+
+    test('실패하면 값은 그대로, 오류 문구만 띄운다', () async {
+      await analyze();
+      transformRepo.nextRefine = (params, request) async =>
+          throw const ApiException(message: '요청이 많아요', userFacing: true);
+      await notifier().refine(photo, '밝게');
+      expect(state().status, TransformStatus.ready);
+      expect(state().errorMessage, '요청이 많아요');
+      expect(state().params.brightness, closeTo(0.2, 1e-9));
+    });
+
+    test('기다리는 사이 새 사진을 분석하면 늦게 온 결과를 버린다', () async {
+      await analyze();
+      final gate = Completer<RefineResult>();
+      transformRepo.nextRefine = (params, request) => gate.future;
+      final pending = notifier().refine(photo, '밝게');
+
+      analysisRepo.next = (f, t) async => _result('/saved/b.jpg');
+      await notifier().analyzeAndTransform(File('/picked/b.jpg'));
+      gate.complete(RefineResult(
+        params: const TransformParams(brightness: 0.9),
+        changed: const ['brightness'],
+      ));
+      await pending;
+
+      expect(state().sourceImagePath, '/picked/b.jpg');
+      expect(state().params.brightness, 0.0);
+      expect(state().refineHistory, isEmpty);
+    });
+
+    test('새 사진을 분석하면 다듬기 기록이 남지 않는다', () async {
+      await analyze();
+      await notifier().refine(photo, '밝게');
+      analysisRepo.next = (f, t) async => _result('/saved/b.jpg');
+      await notifier().analyzeAndTransform(File('/picked/b.jpg'));
+      expect(state().refineUndo, isEmpty);
+      expect(state().refineComment, isNull);
     });
   });
 }

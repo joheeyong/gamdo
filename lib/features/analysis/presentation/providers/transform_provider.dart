@@ -67,8 +67,22 @@ enum TransformStatus {
   loadingAutoTransform,
   ready,
   applyingManual,
+  /// 결과 다듬기 요청을 AI가 읽는 중 (값을 받으면 applyingManual로 다시 그린다)
+  refining,
   saving,
   error,
+}
+
+/// [TransformNotifier.applyManual]의 결과.
+enum ManualApplyResult {
+  /// 새 사진을 받아 화면에 반영했다.
+  applied,
+
+  /// 서버·네트워크 오류로 반영하지 못했다 (오류 문구를 띄움).
+  failed,
+
+  /// 그사이 새 요청·새 사진으로 넘어가 결과를 버렸다.
+  superseded,
 }
 
 class TransformState {
@@ -117,6 +131,16 @@ class TransformState {
   /// 자동이거나 기록에서 복원한 결과면 null.
   final String? appliedStyleName;
 
+  /// 결과 다듬기로 바꾸기 전 값들 (되돌리기용, 오래된 순).
+  final List<TransformParams> refineUndo;
+
+  /// 반영된 다듬기 요청 (오래된 순, 최근 5개). "조금 더" 같은 요청의 맥락이다.
+  final List<String> refineHistory;
+
+  /// 마지막 다듬기에서 바꾼 것 한 문장 / 할 수 없었던 것 한 문장.
+  final String? refineComment;
+  final String? refineUnsupported;
+
   const TransformState({
     this.status = TransformStatus.idle,
     this.params = const TransformParams(),
@@ -136,6 +160,10 @@ class TransformState {
     this.restoring = false,
     this.analysisProgress,
     this.appliedStyleName,
+    this.refineUndo = const [],
+    this.refineHistory = const [],
+    this.refineComment,
+    this.refineUnsupported,
   });
 
   /// 서버가 남긴 크롭 제안(autoEdits.suggested_crop / suggested_ratio)이 있는지.
@@ -193,7 +221,14 @@ class TransformState {
     bool? restoring,
     AnalysisJobProgress? analysisProgress,
     String? appliedStyleName,
+    List<TransformParams>? refineUndo,
+    List<String>? refineHistory,
+    // 빈 문자열을 넘기면 지운다 (copyWith는 null로 되돌릴 수 없다)
+    String? refineComment,
+    String? refineUnsupported,
   }) {
+    String? note(String? next, String? prev) =>
+        next == null ? prev : (next.isEmpty ? null : next);
     return TransformState(
       status: status ?? this.status,
       params: params ?? this.params,
@@ -213,6 +248,10 @@ class TransformState {
       restoring: restoring ?? this.restoring,
       analysisProgress: analysisProgress ?? this.analysisProgress,
       appliedStyleName: appliedStyleName ?? this.appliedStyleName,
+      refineUndo: refineUndo ?? this.refineUndo,
+      refineHistory: refineHistory ?? this.refineHistory,
+      refineComment: note(refineComment, this.refineComment),
+      refineUnsupported: note(refineUnsupported, this.refineUnsupported),
     );
   }
 }
@@ -220,6 +259,7 @@ class TransformState {
 class TransformNotifier extends Notifier<TransformState> {
   CancelToken? _manualCancelToken;
   CancelToken? _autoTransformCancelToken;
+  CancelToken? _refineCancelToken;
 
   /// [TransformState.transformedImageBytes]가 서버의 최종 화질 렌더링인지.
   /// 미리보기(저해상도) 바이트면 저장 폴백으로 쓰면 안 된다.
@@ -237,6 +277,8 @@ class TransformNotifier extends Notifier<TransformState> {
         _autoTransformCancelToken = null;
         _manualCancelToken?.cancel('계정 변경');
         _manualCancelToken = null;
+        _refineCancelToken?.cancel('계정 변경');
+        _refineCancelToken = null;
         _bytesAreFullQuality = false;
         state = const TransformState();
       },
@@ -305,6 +347,10 @@ class TransformNotifier extends Notifier<TransformState> {
       analyzeAndTransform(File imageFile, {int? recordId}) async {
     // 이전 요청이 있으면 취소
     _autoTransformCancelToken?.cancel('새 자동 변형 요청');
+    _refineCancelToken?.cancel('새 자동 변형 요청');
+    // 이전 사진의 보정 적용 응답이 늦게 와서 새 사진 화면을 덮어쓰지 않게 한다.
+    _manualCancelToken?.cancel('새 자동 변형 요청');
+    _manualCancelToken = null;
     // 필드가 아니라 지역 변수로 잡는다. 이미지 처리 도중 취소되면 필드는
     // null이 되어, 그대로 넘기면 취소된 요청이 서버로 나가 버린다.
     final token = CancelToken();
@@ -475,6 +521,9 @@ class TransformNotifier extends Notifier<TransformState> {
     File imageFile,
   ) async {
     _autoTransformCancelToken?.cancel('기록 열기');
+    _refineCancelToken?.cancel('기록 열기');
+    _manualCancelToken?.cancel('기록 열기');
+    _manualCancelToken = null;
     final token = CancelToken();
     _autoTransformCancelToken = token;
     _bytesAreFullQuality = false;
@@ -620,9 +669,17 @@ class TransformNotifier extends Notifier<TransformState> {
     await applyManual(imageFile, state.params);
   }
 
-  Future<void> applyManual(File imageFile, TransformParams params) async {
+  /// 보정 값을 서버에서 다시 그린다.
+  ///
+  /// [ManualApplyResult.superseded]는 그사이 새 요청·새 사진·기록 열기로 넘어가
+  /// 결과를 버린 경우다 — 호출한 쪽은 상태를 건드리지 말아야 한다.
+  Future<ManualApplyResult> applyManual(File imageFile, TransformParams params) async {
     _manualCancelToken?.cancel('새 슬라이더 요청으로 인한 이전 요청 취소');
-    _manualCancelToken = CancelToken();
+    final cancelToken = CancelToken();
+    _manualCancelToken = cancelToken;
+    // 그사이 새 요청·새 사진·기록 열기가 시작됐으면 이 응답은 버린다.
+    // (취소가 응답 도착과 엇갈리면 Dio가 취소 예외 없이 결과를 돌려줄 수 있다.)
+    bool isStale() => !identical(cancelToken, _manualCancelToken);
 
     state = state.copyWith(
       status: TransformStatus.applyingManual,
@@ -632,9 +689,8 @@ class TransformNotifier extends Notifier<TransformState> {
 
     try {
       final transformRepo = ref.read(transformRepositoryProvider);
-      final cancelToken = _manualCancelToken;
       final applied = await _applyRetouchSettings(params, state.regionParams);
-      if (cancelToken?.isCancelled ?? false) return;
+      if (isStale()) return ManualApplyResult.superseded;
       final sent = applied.params;
 
       // reshape이 활성화되면 고해상도로 전송 (랜드마크 검출 정확도)
@@ -671,11 +727,12 @@ class TransformNotifier extends Notifier<TransformState> {
         cancelToken: cancelToken,
       );
 
+      if (isStale()) return ManualApplyResult.superseded;
       final imageB64 = result['image_base64'] as String?;
 
       if (imageB64 == null) {
         state = state.copyWith(status: TransformStatus.ready);
-        return;
+        return ManualApplyResult.failed;
       }
 
       state = state.copyWith(
@@ -683,24 +740,183 @@ class TransformNotifier extends Notifier<TransformState> {
         transformedImageBytes: base64Decode(imageB64),
       );
       _bytesAreFullQuality = !usePreview;
+      return ManualApplyResult.applied;
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
         developer.log('applyManual cancelled (정상 취소)', name: 'Transform');
-        return;
+        return ManualApplyResult.superseded;
       }
+      if (isStale()) return ManualApplyResult.superseded;
       developer.log('applyManual failed: $e', name: 'Transform');
       const msg = '변형 적용에 실패했습니다. 다시 시도해 주세요';
       state = state.copyWith(
         status: TransformStatus.ready,
         errorMessage: msg,
       );
+      return ManualApplyResult.failed;
     } catch (e) {
+      if (isStale()) return ManualApplyResult.superseded;
       developer.log('applyManual failed: $e', name: 'Transform');
       final msg = e is ApiException ? e.userMessage : '변형 적용에 실패했습니다. 다시 시도해 주세요';
       state = state.copyWith(
         status: TransformStatus.ready,
         errorMessage: msg,
       );
+      return ManualApplyResult.failed;
+    }
+  }
+
+  /// 결과가 마음에 들지 않을 때, 사용자가 말한 방향으로 보정을 다듬는다.
+  ///
+  /// AI가 지금 결과 사진과 요청을 보고 보정 값을 고치면, 그 값으로 원본에서
+  /// 다시 그린다([applyManual]). 결과 위에 덧칠하지 않으므로 여러 번 고쳐도
+  /// 화질이 떨어지지 않고, 저장·기록 복원도 같은 값으로 같은 사진을 만든다.
+  /// 바꾼 값은 기록에도 남겨, 다시 열면 다듬은 결과가 나온다.
+  Future<void> refine(File imageFile, String request) async {
+    final text = request.trim();
+    final bytes = state.transformedImageBytes;
+    if (text.isEmpty || bytes == null || state.status != TransformStatus.ready) {
+      return;
+    }
+    _refineCancelToken?.cancel('새 다듬기 요청');
+    final token = CancelToken();
+    _refineCancelToken = token;
+    final before = state.params;
+    final undoBefore = state.refineUndo;
+    final historyBefore = state.refineHistory;
+
+    state = state.copyWith(
+      status: TransformStatus.refining,
+      refineComment: '',
+      refineUnsupported: '',
+    );
+
+    try {
+      final userId = ref.read(instagramAuthProvider).userId ?? '';
+      final reshapeEnabled = await _reshapeEnabled();
+      final skinRetouchEnabled = await _skinRetouchEnabled();
+      if (token.isCancelled) return;
+
+      final result = await ref.read(transformRepositoryProvider).refine(
+            resultImage: bytes,
+            params: before,
+            request: text,
+            userId: userId,
+            history: state.refineHistory,
+            reshapeEnabled: reshapeEnabled,
+            skinRetouchEnabled: skinRetouchEnabled,
+            cancelToken: token,
+          );
+      // 기다리는 사이 다른 사진·새 분석으로 넘어갔으면 버린다
+      if (token.isCancelled || !identical(token, _refineCancelToken)) return;
+
+      if (!result.hasChanges) {
+        AnalyticsService.instance.refine(result: 'unsupported');
+        state = state.copyWith(
+          status: TransformStatus.ready,
+          refineUnsupported:
+              result.unsupported ?? '이 요청은 보정으로 바꿀 수 있는 부분을 찾지 못했어요',
+        );
+        return;
+      }
+
+      final history = [...state.refineHistory, text];
+      state = state.copyWith(
+        status: TransformStatus.ready,
+        refineUndo: [...state.refineUndo, before],
+        refineHistory: history.length > 5
+            ? history.sublist(history.length - 5)
+            : history,
+        refineComment: result.comment ?? '요청을 반영했어요',
+        refineUnsupported: result.unsupported ?? '',
+      );
+      AnalyticsService.instance.refine(result: 'changed');
+      final outcome = await applyManual(imageFile, result.params);
+      if (outcome == ManualApplyResult.applied) {
+        await _persistParams();
+      } else if (outcome == ManualApplyResult.failed &&
+          identical(token, _refineCancelToken) &&
+          !token.isCancelled) {
+        // 다시 그리지 못했으면 화면은 다듬기 전 사진 그대로다. 값·되돌리기·
+        // 안내 문구도 다듬기 전으로 돌려, 저장본이 화면과 달라지지 않게 한다.
+        // (기록에는 남기지 않는다. 오류 문구는 applyManual이 띄운 것을 유지.)
+        state = state.copyWith(
+          params: before,
+          refineUndo: undoBefore,
+          refineHistory: historyBefore,
+          refineComment: '',
+          errorMessage: state.errorMessage,
+        );
+      }
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return;
+      developer.log('refine failed: $e', name: 'Transform');
+      if (!identical(token, _refineCancelToken)) return;
+      AnalyticsService.instance.refine(result: 'fail');
+      state = state.copyWith(
+        status: TransformStatus.ready,
+        errorMessage: ApiException.fromDio(e).userMessage,
+      );
+    } catch (e) {
+      developer.log('refine failed: $e', name: 'Transform');
+      if (!identical(token, _refineCancelToken)) return;
+      AnalyticsService.instance.refine(result: 'fail');
+      state = state.copyWith(
+        status: TransformStatus.ready,
+        errorMessage: e is ApiException
+            ? e.userMessage
+            : '요청을 반영하지 못했어요. 다시 시도해 주세요',
+      );
+    }
+  }
+
+  /// 마지막 다듬기를 되돌린다 (AI 호출 없음).
+  Future<void> undoRefine(File imageFile) async {
+    if (state.refineUndo.isEmpty || state.status != TransformStatus.ready) {
+      return;
+    }
+    final previous = state.refineUndo.last;
+    final current = state.params;
+    final undoBefore = state.refineUndo;
+    final history = state.refineHistory;
+    final commentBefore = state.refineComment;
+    state = state.copyWith(
+      refineUndo: state.refineUndo.sublist(0, state.refineUndo.length - 1),
+      refineHistory:
+          history.isEmpty ? history : history.sublist(0, history.length - 1),
+      refineComment: '이전 결과로 되돌렸어요',
+      refineUnsupported: '',
+    );
+    AnalyticsService.instance.refine(result: 'undo');
+    final outcome = await applyManual(imageFile, previous);
+    if (outcome == ManualApplyResult.applied) {
+      await _persistParams();
+    } else if (outcome == ManualApplyResult.failed) {
+      // 되돌리지 못했으면 화면은 지금 결과 그대로이므로 상태도 되돌리기 전으로.
+      state = state.copyWith(
+        params: current,
+        refineUndo: undoBefore,
+        refineHistory: history,
+        refineComment: commentBefore ?? '',
+        errorMessage: state.errorMessage,
+      );
+    }
+  }
+
+  /// 지금 보정 값을 기록에 남긴다. 실패해도 화면의 결과는 그대로 쓸 수 있다.
+  Future<void> _persistParams() async {
+    final recordId = state.recordId;
+    if (recordId == null) return;
+    try {
+      await ref.read(analysisRepositoryDIProvider).updateStoredParams(
+        recordId,
+        {
+          ...state.params.toApiMap(),
+          'tone_curve_points': ?state.toneCurvePoints,
+        },
+      );
+    } catch (e) {
+      developer.log('updateStoredParams failed: $e', name: 'Transform');
     }
   }
 

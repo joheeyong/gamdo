@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
@@ -67,6 +68,43 @@ class TransformRepositoryImpl implements TransformRepository {
       shoulderWidth: params.shoulderWidth,
       waistSlim: params.waistSlim,
       cancelToken: cancelToken,
+    );
+  }
+
+  @override
+  Future<RefineResult> refine({
+    required Uint8List resultImage,
+    required TransformParams params,
+    required String request,
+    required String userId,
+    List<String> history = const [],
+    bool reshapeEnabled = true,
+    bool skinRetouchEnabled = true,
+    CancelToken? cancelToken,
+  }) async {
+    // 모델은 색·밝기만 보면 된다. 최종 화질 결과(수 MB)를 그대로 올리지 않는다.
+    final image = await _imageService.shrinkForVision(resultImage);
+    final data = await _datasource.refineTransform(
+      userId: userId,
+      imageBase64: image,
+      params: params.toApiMap(),
+      request: request,
+      history: history,
+      reshapeEnabled: reshapeEnabled,
+      skinRetouchEnabled: skinRetouchEnabled,
+      cancelToken: cancelToken,
+    );
+    final raw = data['params'];
+    String? text(Object? v) =>
+        v is String && v.trim().isNotEmpty ? v.trim() : null;
+    return RefineResult(
+      params: raw is Map<String, dynamic> ? TransformParams.fromJson(raw) : params,
+      changed: [
+        for (final k in (data['changed'] as List<dynamic>? ?? const []))
+          if (k is String) k,
+      ],
+      comment: text(data['comment']),
+      unsupported: text(data['unsupported']),
     );
   }
 

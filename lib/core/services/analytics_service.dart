@@ -95,6 +95,13 @@ class AnalyticsService {
     {'method': 'instagram_$target', 'content_type': 'image', 'result': result},
   );
 
+  // ── 결과 다듬기 ──
+
+  /// [result]: `changed`(반영) · `unsupported`(바꿀 수 없음) · `fail` · `undo`.
+  /// 요청 문장은 보내지 않는다.
+  void refine({required String result}) =>
+      _event('refine', {'result': result});
+
   // ── 일괄 변형 ──
 
   void batchStart({required int count}) =>

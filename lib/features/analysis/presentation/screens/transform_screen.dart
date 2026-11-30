@@ -19,6 +19,7 @@ import '../widgets/analysis_warning_note.dart';
 import '../widgets/color_palette_view.dart';
 import '../widgets/color_temperature_gauge.dart';
 import '../widgets/photo_viewer.dart';
+import '../widgets/refine_panel.dart';
 import '../widgets/saturation_chart.dart';
 import '../widgets/tone_report_card.dart';
 
@@ -194,6 +195,18 @@ class _TransformScreenState extends ConsumerState<TransformScreen> {
     }
   }
 
+  /// 결과 다듬기 요청. 반영되면 true (입력칸을 비운다).
+  Future<bool> _onRefine(String request) async {
+    await ref.read(transformProvider.notifier).refine(_imageFile, request);
+    if (!mounted) return false;
+    final error = ref.read(transformProvider).errorMessage;
+    if (error != null) {
+      showInstaToast(context, error, isError: true);
+      return false;
+    }
+    return ref.read(transformProvider).refineComment != null;
+  }
+
   Future<void> _onReanalyze() async {
     final confirmed = await showInstaConfirm(
       context,
@@ -346,7 +359,8 @@ class _TransformScreenState extends ConsumerState<TransformScreen> {
                         transformedBytes:
                             transformState.transformedImageBytes,
                         isApplying: transformState.status ==
-                            TransformStatus.applyingManual,
+                                TransformStatus.applyingManual ||
+                            transformState.status == TransformStatus.refining,
                       ),
                     ),
 
@@ -384,6 +398,22 @@ class _TransformScreenState extends ConsumerState<TransformScreen> {
                         transformState.ratioReason != null &&
                         !transformState.cropSuggestionApplied)
                       _CropReasonNote(text: transformState.ratioReason!),
+
+                    // ── 2-3. 결과 다듬기 ──
+                    // 마음에 들지 않으면 원하는 방향을 말로 요청한다.
+                    if (transformState.transformedImageBytes != null)
+                      RefinePanel(
+                        busy: transformState.status != TransformStatus.ready,
+                        refining:
+                            transformState.status == TransformStatus.refining,
+                        canUndo: transformState.refineUndo.isNotEmpty,
+                        comment: transformState.refineComment,
+                        unsupported: transformState.refineUnsupported,
+                        onSubmit: _onRefine,
+                        onUndo: () => ref
+                            .read(transformProvider.notifier)
+                            .undoRefine(_imageFile),
+                      ),
 
                     // ── 3. 적용된 변형 요약 ──
                     // 설정에서 끈 보정은 저장·공유에도 들어가지 않으므로 빼고 보여 준다.

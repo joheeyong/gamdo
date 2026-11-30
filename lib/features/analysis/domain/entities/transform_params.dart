@@ -239,6 +239,40 @@ class TransformParams {
     );
   }
 
+  /// 서버의 평평한 키(apply-transform·refine-transform과 같은 이름)로 옮긴다.
+  /// [TransformParams.fromJson]이 그대로 다시 읽는다.
+  Map<String, dynamic> toApiMap() => {
+        'brightness': brightness,
+        'contrast': contrast,
+        'clarity': clarity,
+        'dehaze': dehaze,
+        'highlights': highlights,
+        'shadows': shadows,
+        'saturation': saturation,
+        'temperature': temperature,
+        'blemish_removal': blemishRemoval,
+        'skin_smoothing': skinSmoothing,
+        'vignette': vignette,
+        'sharpness': sharpness,
+        'grain': grain,
+        'auto_wb': autoWb,
+        'denoise': denoise,
+        'background_blur': backgroundBlur,
+        'tone_curve_preset': toneCurvePreset,
+        'tone_curve_strength': toneCurveStrength,
+        'split_shadow_hue': splitShadowHue,
+        'split_shadow_strength': splitShadowStrength,
+        'split_highlight_hue': splitHighlightHue,
+        'split_highlight_strength': splitHighlightStrength,
+        'hsl_adjust': ?hslAdjust,
+        'face_slim': faceSlim,
+        'jaw_sharpen': jawSharpen,
+        'eye_enlarge': eyeEnlarge,
+        'leg_stretch': legStretch,
+        'shoulder_width': shoulderWidth,
+        'waist_slim': waistSlim,
+      };
+
   /// 서버 스키마(ge=0, le=1)를 벗어난 값이 422로 저장을 막지 않도록 0~1로 묶는다.
   static double _unit(Object? raw) =>
       ((raw as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0).toDouble();

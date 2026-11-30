@@ -138,6 +138,24 @@ class ImageService {
     return file.writeAsBytes(out, flush: true);
   }
 
+  /// 모델에게 보여 줄 사진을 줄여 base64로 (미리보기와 같은 800px).
+  /// 줄이지 못하면 받은 바이트를 그대로 쓴다.
+  Future<String> shrinkForVision(Uint8List bytes) async {
+    Uint8List out = bytes;
+    try {
+      final resized = await FlutterImageCompress.compressWithList(
+        bytes,
+        quality: 85,
+        minWidth: ApiConstants.previewImageSize,
+        minHeight: ApiConstants.previewImageSize,
+      );
+      if (resized.isNotEmpty) out = resized;
+    } catch (_) {
+      // 원본 바이트로 폴백
+    }
+    return base64Encode(out);
+  }
+
   /// 슬라이더 미리보기용 저해상도 이미지 처리 (800px, JPEG 70%)
   Future<String> processPreviewImage(File originalFile) async {
     final dir = await getTemporaryDirectory();

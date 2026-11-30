@@ -91,4 +91,22 @@ void main() {
       expect(sent!.containsKey('hsl_adjust'), isFalse);
     });
   });
+
+  test('toApiMap → fromJson은 모든 값을 그대로 되살린다 (다듬기·기록 저장)', () {
+    const params = TransformParams(
+      brightness: 0.1, contrast: -0.2, clarity: 0.3, dehaze: 0.05,
+      highlights: -0.3, shadows: 0.25, saturation: -1.0, temperature: 0.15,
+      blemishRemoval: 0.2, skinSmoothing: 0.3, vignette: 0.1, sharpness: 0.2,
+      grain: 0.12, autoWb: 0.5, denoise: 0.3, backgroundBlur: 0.4,
+      toneCurvePreset: 'film', toneCurveStrength: 0.6,
+      splitShadowHue: 210, splitShadowStrength: 0.2,
+      splitHighlightHue: 45, splitHighlightStrength: 0.1,
+      hslAdjust: {'blue': {'hue': 0.0, 'saturation': 0.3, 'lightness': -0.1}},
+      faceSlim: 0.1, jawSharpen: 0.05, eyeEnlarge: 0.2, legStretch: 0.3,
+      shoulderWidth: 0.1, waistSlim: 0.2,
+    );
+    final back = TransformParams.fromJson(params.toApiMap());
+    expect(back.toApiMap(), params.toApiMap());
+    expect(const TransformParams().toApiMap().containsKey('hsl_adjust'), isFalse);
+  });
 }

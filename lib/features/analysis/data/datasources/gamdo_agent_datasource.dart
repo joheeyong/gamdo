@@ -511,6 +511,59 @@ class GamdoAgentDatasource {
     }
   }
 
+  /// 보정 결과를 사용자 요청(말)으로 다듬을 값을 받는다 (Claude 호출, 5~15초).
+  ///
+  /// 서버는 사진을 그리지 않고 고친 값만 돌려준다:
+  /// `{params, changed, comment, unsupported}`. 그리기는 [applyTransform]으로 한다.
+  Future<Map<String, dynamic>> refineTransform({
+    required String userId,
+    required String imageBase64,
+    required Map<String, dynamic> params,
+    required String request,
+    List<String> history = const [],
+    bool reshapeEnabled = true,
+    bool skinRetouchEnabled = true,
+    CancelToken? cancelToken,
+  }) async {
+    final baseUrl = await _getBaseUrl();
+
+    try {
+      final response = await _dio.post(
+        '$baseUrl/api/refine-transform',
+        data: {
+          'user_id': userId,
+          'image_base64': imageBase64,
+          'params': params,
+          'request': request,
+          'history': history,
+          'reshape_enabled': reshapeEnabled,
+          'skin_retouch_enabled': skinRetouchEnabled,
+        },
+        options: Options(
+          sendTimeout: const Duration(seconds: 30),
+          // 서버의 Claude 호출 상한(120초)보다 조금 길게
+          receiveTimeout: const Duration(seconds: 150),
+        ),
+        cancelToken: cancelToken,
+      );
+
+      final data = response.data;
+      if (data is! Map<String, dynamic>) {
+        throw ApiException(message: '서버 응답 형식이 올바르지 않습니다');
+      }
+      if (data['success'] != true) {
+        throw ApiException(
+          message: data['error'] as String? ?? '요청을 반영하지 못했습니다',
+          userFacing: true,
+        );
+      }
+      return data;
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) rethrow;
+      throw ApiException.fromDio(e);
+    }
+  }
+
   /// 사용자 대표 사진 base64 목록을 조회
   Future<List<String>> fetchReferenceImages(String userId) async {
     if (userId.isEmpty) return [];

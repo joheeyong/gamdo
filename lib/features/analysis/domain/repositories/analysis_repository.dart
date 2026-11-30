@@ -84,6 +84,10 @@ abstract class AnalysisRepository {
   Future<void> updateStoredAutoEdits(
       int recordId, Map<String, dynamic>? autoEdits);
 
+  /// 기록의 재현 정보 중 보정 값만 바꾼다 (결과 다듬기). 다시 열었을 때
+  /// 다듬은 결과가 나오게 한다. 재현 정보가 없는 기록이면 그대로 둔다.
+  Future<void> updateStoredParams(int recordId, Map<String, dynamic> params);
+
   /// 사용자 대표 사진 base64 목록 조회
   Future<List<String>> fetchReferenceImages(String userId);
 }
