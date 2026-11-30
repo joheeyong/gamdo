@@ -1,6 +1,7 @@
 import 'dart:developer' as developer;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../constants/api_constants.dart';
@@ -21,11 +22,20 @@ Dio dio(Ref ref) {
   ));
 
   dio.interceptors.add(AuthInterceptor());
-  dio.interceptors.add(LogInterceptor(
-    requestBody: true,
-    responseBody: true,
-    logPrint: (obj) => developer.log('$obj', name: 'DIO'),
-  ));
+  // 디버그 빌드에서만, 요청 주소와 오류만 남긴다. 헤더(세션 토큰)와 본문
+  // (인스타 access_token, 수 MB짜리 사진 base64)은 남기지 않고, 주소에 실린
+  // 토큰(그래프 API의 ?access_token=)도 가린다.
+  if (kDebugMode) {
+    dio.interceptors.add(LogInterceptor(
+      request: true,
+      requestHeader: false,
+      requestBody: false,
+      responseHeader: false,
+      responseBody: false,
+      error: true,
+      logPrint: (obj) => developer.log(redactTokens('$obj'), name: 'DIO'),
+    ));
+  }
 
   return dio;
 }
@@ -143,3 +153,13 @@ bool _isMetaHost(Uri uri) {
       host.endsWith('.facebook.com') ||
       host.endsWith('.fbcdn.net');
 }
+
+final _tokenInText = RegExp(
+  r'((?:access_token|client_secret|code|token)=)[^&\s"]+',
+  caseSensitive: false,
+);
+
+/// 로그 문자열에서 주소·본문에 실린 토큰 값을 가린다.
+@visibleForTesting
+String redactTokens(String text) =>
+    text.replaceAllMapped(_tokenInText, (m) => '${m[1]}***');
