@@ -10,6 +10,7 @@
 - **AI 사진 분석** — 색감(팔레트·색온도·채도), 구도(삼분법·균형점수), 톤 리포트
 - **사진 변형** — 18+ 슬라이더(밝기, 대비, 색온도, 톤커브, HSL 등) + AI 자동 변형
 - **얼굴/체형 보정** — 얼굴 슬림, 턱선, 눈 확대, 다리 늘리기, 어깨/허리 조절
+- **결과 다듬기** — "좀 더 밝게"처럼 말로 요청하면 AI가 보정 값을 고쳐 원본에서 다시 그림. 되돌리기 지원, 다듬은 값은 기록에 저장
 - **일괄 변형** — 다수 사진 선택 후 스타일 일괄 적용, 비교 프리뷰
 - **스타일 학습** — 사용자 슬라이더 피드백을 Firebase에 저장, 점진적 개인화
 - **촬영/보정 팁** — AI 기반 개인화 코칭 가이드
@@ -92,7 +93,7 @@ lib/
 | Settings | `/settings` | 다크모드, 보정 토글, 계정 관리 |
 | Photo Upload | `/photo-upload` | 갤러리/카메라, 미리보기 |
 | Analysis Result | `/analysis-result` | 색감/구도/톤 분석 + 팁 |
-| Transform | `/transform` | 18+ 슬라이더 수동/자동 변형 |
+| Transform | `/transform` | 18+ 슬라이더 수동/자동 변형, 결과 다듬기(말로 요청) |
 | Batch Transform | `/batch-transform` | 다수 사진 일괄 변형 |
 
 ## 이미지 파이프라인
@@ -102,6 +103,21 @@ lib/
 3. 5MB 초과 시 800px / 60% 품질로 재압축
 4. 슬라이더 조작 시 800px / 70% 프리뷰 모드 (800ms 디바운스)
 5. Base64 인코딩 → Agent 서버 → Claude Vision API
+
+### 보정 요청 처리 규칙
+
+- 새 사진 분석·기록 열기를 시작하면 진행 중인 자동 분석·다듬기·보정 적용 요청을 모두 취소한다.
+  취소와 엇갈려 늦게 도착한 응답은 버린다 (이전 사진 결과가 새 사진 화면을 덮어쓰지 않게).
+- `TransformNotifier.applyManual`은 `ManualApplyResult`(`applied` / `failed` / `superseded`)를 돌려준다.
+  다듬기·되돌리기는 `applied`일 때만 기록에 값을 저장하고, `failed`면 이전 값으로 되돌린다.
+
+## 인증과 로그
+
+- 앱은 Agent 서버에 `Authorization: Bearer <세션 토큰>`을 보낸다 (`AuthInterceptor`).
+  서버 규칙은 `gamdo-agent/README.md`의 '인증' 참고 — 대표 사진 조회와 스타일 분석은 세션이 필수다.
+- 네트워크 로그(Dio `LogInterceptor`)는 **디버그 빌드에서만** 켜지고, 요청 주소와 오류만 남긴다.
+  헤더(세션 토큰)와 본문(사진 base64, Instagram 토큰)은 남기지 않으며, 주소에 실린
+  `access_token=` 같은 값은 `redactTokens`로 `***` 처리한다 (`lib/core/network/api_client.dart`).
 
 ## 시작하기
 
