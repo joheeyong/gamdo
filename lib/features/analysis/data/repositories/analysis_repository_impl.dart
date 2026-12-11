@@ -219,6 +219,8 @@ class AnalysisRepositoryImpl implements AnalysisRepository {
           colorTemperature: colorTemp,
           thumbnailPath: Value(storedThumb),
           transformJson: Value(transformJson),
+          // 연결 없이 만든 기록은 주인 없음(null)
+          ownerId: Value(userId.isEmpty ? null : userId),
         ),
       );
     }

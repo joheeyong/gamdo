@@ -1112,7 +1112,9 @@ class _InstagramRow extends ConsumerWidget {
                 context,
                 title: 'Instagram 연결 해제',
                 message: '연결을 해제하면 감도 서버와 클라우드에 저장된 '
-                    '인스타그램 데이터(대표 사진·스타일 프로필)도 함께 삭제됩니다.',
+                    '인스타그램 데이터(대표 사진·스타일 프로필)와 이 기기의 '
+                    '분석 기록·사진이 모두 삭제됩니다. '
+                    '갤러리에 저장한 사진은 그대로 남습니다.',
                 confirmLabel: '해제',
                 isDestructive: true,
               );

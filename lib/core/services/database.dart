@@ -25,6 +25,12 @@ class AnalysisRecords extends Table {
   /// regionParams, 톤 커브, 보정 설명). `StoredTransform`이 인코딩한다.
   /// null이면 v3 이전 기록 — 다시 열 때 분석을 한 번 더 돌려 채운다.
   TextColumn get transformJson => text().nullable()();
+
+  /// 이 기록을 만든 Instagram user_id. null이면 연결 없이(게스트로) 만든 기록이거나
+  /// v4 이전 기록이다. 연결하면 null 기록은 그 계정 것으로 넘어간다
+  /// ([LocalRecordsService.claimUnowned]). 다른 계정으로 연결할 때 이전 계정의
+  /// 기록을 가려내 지우는 데 쓴다.
+  TextColumn get ownerId => text().nullable()();
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 }
 
@@ -36,7 +42,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -59,6 +65,9 @@ class AppDatabase extends _$AppDatabase {
           }
           if (from < 3) {
             await m.addColumn(analysisRecords, analysisRecords.transformJson);
+          }
+          if (from < 4) {
+            await m.addColumn(analysisRecords, analysisRecords.ownerId);
           }
         },
       );
@@ -100,6 +109,22 @@ class AppDatabase extends _$AppDatabase {
 
   Future<int> deleteAnalysis(int id) {
     return (delete(analysisRecords)..where((t) => t.id.equals(id))).go();
+  }
+
+  /// 조건 없이 전부 지운다 (연결 해제 = 기기 데이터 삭제).
+  Future<int> deleteAllAnalyses() => delete(analysisRecords).go();
+
+  /// [ownerId]가 아닌 다른 계정이 만든 기록. 주인 없는(null) 기록은 포함하지 않는다.
+  Future<List<AnalysisRecord>> getAnalysesOwnedByOthers(String ownerId) {
+    return (select(analysisRecords)
+          ..where((t) => t.ownerId.isNotNull() & t.ownerId.equals(ownerId).not()))
+        .get();
+  }
+
+  /// 주인 없는(null) 기록을 [ownerId]의 것으로 돌린다. 바뀐 행 수를 돌려준다.
+  Future<int> claimUnownedAnalyses(String ownerId) {
+    return (update(analysisRecords)..where((t) => t.ownerId.isNull()))
+        .write(AnalysisRecordsCompanion(ownerId: Value(ownerId)));
   }
 
   Future<AnalysisRecord?> getAnalysisById(int id) {

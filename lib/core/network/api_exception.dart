@@ -68,6 +68,14 @@ class ApiException implements Exception {
     if (body is Map && body['error_code'] == 'busy') {
       return '요청이 많아요. 잠시 후 다시 시도해 주세요';
     }
+    // 요청 횟수 제한 (429 error_code rate_limited): 서버가 언제 다시 되는지까지
+    // 적어 보낸 문장("… 12분 후 다시 시도해 주세요")을 그대로 쓴다.
+    if (body is Map && body['error_code'] == 'rate_limited') {
+      final serverMessage = body['error'];
+      if (serverMessage is String && serverMessage.trim().isNotEmpty) {
+        return serverMessage.trim();
+      }
+    }
     // 서버 에러 (5xx)
     if (statusCode != null && statusCode! >= 500) {
       return '서버에 문제가 발생했습니다. 잠시 후 다시 시도해 주세요';

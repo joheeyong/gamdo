@@ -16,15 +16,16 @@ enum SessionRefreshResult {
   /// Instagram 토큰이 무효/만료 — 로그아웃 처리했다.
   instagramTokenInvalid,
 
-  /// 저장된 Instagram 토큰이 없다.
-  noInstagramToken,
-
   /// 서버가 엔드포인트를 모르거나(404, 구버전), 세션 미설정, 네트워크 오류 등.
   /// 조용히 넘어간다.
   unavailable,
 }
 
 /// gamdo-agent 세션 토큰 발급/갱신 + Firebase Auth 로그인.
+///
+/// 세션은 두 가지다. Instagram을 연결했으면 그 토큰으로 사용자 세션을 받고
+/// (`/api/session`), 연결하지 않았으면 게스트 세션을 받는다 (`/api/session/guest`).
+/// 서버가 인증을 강제하면 게스트도 세션이 있어야 사진 분석을 쓸 수 있다.
 ///
 /// 인터셉터 재귀를 피하려고 앱의 dioProvider가 아닌 별도의 plain Dio를 쓴다.
 /// 상태가 없는 클래스라 어디서든 `SessionService()`로 만들어 써도 된다 —
@@ -38,7 +39,20 @@ class SessionService {
   final StorageService _storage;
 
   static const sessionPath = '/api/session';
+  static const guestSessionPath = '/api/session/guest';
   static const firebaseTokenPath = '/api/firebase-token';
+
+  /// 세션을 못 받았을 때, 요청마다 다시 시도하지 않고 쉬는 시간.
+  /// 세션을 모르는 구버전 서버나 오프라인에서 모든 요청이 발급 호출을 한 번씩
+  /// 더 달고 다니지 않게 한다.
+  static const ensureBackoff = Duration(seconds: 30);
+  static DateTime? _ensureFailedAt;
+
+  /// 테스트용 — 공유 상태를 비운다.
+  static void resetForTesting() {
+    _inflight = null;
+    _ensureFailedAt = null;
+  }
 
   /// 진행 중인 재발급. 병렬 요청이 401을 동시에 받아도 한 번만 호출한다.
   static Future<SessionRefreshResult>? _inflight;
@@ -71,7 +85,29 @@ class SessionService {
     return refreshSession();
   }
 
-  /// `POST /api/session`으로 세션을 (재)발급한다. 동시 호출은 하나로 합친다.
+  /// 저장된 세션이 없으면 받아 온다 (요청을 보내기 직전에 부른다).
+  ///
+  /// 세션 없이 보내면 서버가 401을 주고 그때 받아도 되지만, 그러면 수 MB짜리
+  /// 사진을 한 번 헛되이 올리게 된다. 최근에 실패했으면 [ensureBackoff] 동안은
+  /// 다시 시도하지 않는다. 세션이 (이미 있거나 새로 받아) 있으면 true.
+  Future<bool> ensureSession({DateTime? now}) async {
+    if (await _storage.getSessionToken() != null) return true;
+    final current = now ?? DateTime.now();
+    final failedAt = _ensureFailedAt;
+    if (failedAt != null && current.difference(failedAt) < ensureBackoff) {
+      return false;
+    }
+    final result = await refreshSession();
+    if (result == SessionRefreshResult.refreshed) {
+      _ensureFailedAt = null;
+      return true;
+    }
+    _ensureFailedAt = current;
+    return false;
+  }
+
+  /// 세션을 (재)발급한다 — Instagram 토큰이 있으면 `POST /api/session`,
+  /// 없으면 `POST /api/session/guest`. 동시 호출은 하나로 합친다.
   Future<SessionRefreshResult> refreshSession() {
     final running = _inflight;
     if (running != null) return running;
@@ -83,7 +119,7 @@ class SessionService {
   Future<SessionRefreshResult> _refresh() async {
     final igToken = await _storage.getInstagramToken();
     if (igToken == null || igToken.isEmpty) {
-      return SessionRefreshResult.noInstagramToken;
+      return _refreshGuest();
     }
 
     // 로그인 때 저장한 user_id를 함께 보낸다. exchange-token의 user_id와 /me의
@@ -124,6 +160,42 @@ class SessionService {
       return SessionRefreshResult.unavailable;
     } catch (e) {
       developer.log('Session refresh failed: $e', name: 'Session');
+      return SessionRefreshResult.unavailable;
+    }
+  }
+
+  /// Instagram을 연결하지 않은 사용자의 게스트 세션을 받는다.
+  ///
+  /// 구버전 서버(404)·세션 미설정(503)·발급 횟수 제한(429)·오프라인은 모두
+  /// 조용히 unavailable — 인증을 강제하지 않는 서버에서는 세션 없이도 동작한다.
+  Future<SessionRefreshResult> _refreshGuest() async {
+    try {
+      final response = await _dio.post(
+        '${await _baseUrl()}$guestSessionPath',
+        data: const <String, dynamic>{},
+      );
+      final body = response.data;
+      if (body is! Map || body['success'] != true || body['data'] is! Map) {
+        developer.log('Guest session: unexpected body', name: 'Session');
+        return SessionRefreshResult.unavailable;
+      }
+      // 응답을 기다리는 사이 로그인이 끝났다면 방금 저장된 사용자 세션을
+      // 게스트 세션으로 덮어쓰면 안 된다.
+      final igToken = await _storage.getInstagramToken();
+      if (igToken != null && igToken.isNotEmpty) {
+        return SessionRefreshResult.unavailable;
+      }
+      final data = Map<String, dynamic>.from(body['data'] as Map);
+      if (!await saveSessionFrom(data)) return SessionRefreshResult.unavailable;
+      developer.log('Guest session issued', name: 'Session');
+      return SessionRefreshResult.refreshed;
+    } on DioException catch (e) {
+      developer.log(
+          'Guest session unavailable: ${e.response?.statusCode ?? e.type}',
+          name: 'Session');
+      return SessionRefreshResult.unavailable;
+    } catch (e) {
+      developer.log('Guest session failed: $e', name: 'Session');
       return SessionRefreshResult.unavailable;
     }
   }

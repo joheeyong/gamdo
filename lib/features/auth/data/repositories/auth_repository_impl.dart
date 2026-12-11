@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/api_constants.dart';
 import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/instagram_service.dart';
+import '../../../../core/services/local_records_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/services/storage_service.dart';
 import '../../domain/entities/instagram_auth.dart';
@@ -17,13 +18,18 @@ class AuthRepositoryImpl implements AuthRepository {
   final StorageService _storage;
   final SessionService _session;
 
+  /// 이 기기의 분석 기록 정리. null이면 건너뛴다 (기록을 다루지 않는 테스트).
+  final LocalRecordsService? _localRecords;
+
   AuthRepositoryImpl({
     required Dio dio,
     required StorageService storage,
     SessionService? session,
+    LocalRecordsService? localRecords,
   })  : _dio = dio,
         _storage = storage,
-        _session = session ?? SessionService(storage: storage);
+        _session = session ?? SessionService(storage: storage),
+        _localRecords = localRecords;
 
   @override
   Future<InstagramAuth> restoreSession() async {
@@ -32,6 +38,8 @@ class AuthRepositoryImpl implements AuthRepository {
     final username = await _storage.getInstagramUsername();
 
     if (token != null && token.isNotEmpty) {
+      // 주인 칸이 생기기 전(v4 이전)에 만든 기록을 지금 계정 것으로 돌린다.
+      await _claimLocalRecords(userId);
       return InstagramAuth(
         isConnected: true,
         accessToken: token,
@@ -95,6 +103,10 @@ class AuthRepositoryImpl implements AuthRepository {
       await _storage.setInstagramUsername(username);
     }
 
+    // 이 기기에 다른 계정의 기록이 남아 있으면 지운다 (토큰 만료로 연결이 끊긴
+    // 뒤 다른 계정으로 연결한 경우). 연결 전에 만든 기록은 이 계정 것이 된다.
+    await _adoptLocalRecords(userId);
+
     // 5. gamdo-agent 세션 저장 (세션 미설정/구버전 서버면 필드가 없다)
     //    → 없으면 /api/session으로 한 번 시도. 이어서 Firebase Auth 로그인.
     //    모두 실패해도 로그인 자체는 성공으로 둔다.
@@ -119,6 +131,8 @@ class AuthRepositoryImpl implements AuthRepository {
     // 세션·Firebase 로그인이 있어야 지울 수 있으므로 순서가 중요하다.
     // 삭제가 실패해도 연결 해제는 진행한다 — 서버 쪽은 Meta의 연결 해제·데이터 삭제
     // 콜백으로도 지워진다.
+    // 이 기기의 분석 기록·사진은 네트워크와 무관하게 지울 수 있으므로 마지막에
+    // 반드시 지운다. 남겨 두면 다음에 연결하는 다른 계정에게 그대로 보인다.
     final userId = await _storage.getInstagramUserId();
     await _deleteServerData();
     if (userId != null && userId.isNotEmpty) {
@@ -130,6 +144,36 @@ class AuthRepositoryImpl implements AuthRepository {
     }
     await _storage.clearInstagram();
     await SessionService.signOutFirebase();
+    await _deleteLocalRecords();
+  }
+
+  Future<void> _claimLocalRecords(String? userId) async {
+    if (userId == null || userId.isEmpty) return;
+    try {
+      await _localRecords?.claimUnowned(userId);
+    } catch (e) {
+      developer.log('Local records claim failed: $e', name: 'AuthRepository');
+    }
+  }
+
+  Future<void> _adoptLocalRecords(String userId) async {
+    if (userId.isEmpty) return;
+    try {
+      await _localRecords?.deleteOwnedByOthers(userId);
+      await _localRecords?.claimUnowned(userId);
+    } catch (e) {
+      // 정리 실패가 로그인을 막지는 않는다
+      developer.log('Local records adopt failed: $e', name: 'AuthRepository');
+    }
+  }
+
+  Future<void> _deleteLocalRecords() async {
+    try {
+      final deleted = await _localRecords?.deleteAll();
+      developer.log('Local records deleted: $deleted', name: 'AuthRepository');
+    } catch (e) {
+      developer.log('Local records delete failed: $e', name: 'AuthRepository');
+    }
   }
 
   Future<void> _deleteServerData() async {

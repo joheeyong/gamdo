@@ -88,6 +88,17 @@ class $AnalysisRecordsTable extends AnalysisRecords
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _ownerIdMeta = const VerificationMeta(
+    'ownerId',
+  );
+  @override
+  late final GeneratedColumn<String> ownerId = GeneratedColumn<String>(
+    'owner_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -109,6 +120,7 @@ class $AnalysisRecordsTable extends AnalysisRecords
     styleCategory,
     colorTemperature,
     transformJson,
+    ownerId,
     createdAt,
   ];
   @override
@@ -185,6 +197,12 @@ class $AnalysisRecordsTable extends AnalysisRecords
         ),
       );
     }
+    if (data.containsKey('owner_id')) {
+      context.handle(
+        _ownerIdMeta,
+        ownerId.isAcceptableOrUnknown(data['owner_id']!, _ownerIdMeta),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -228,6 +246,10 @@ class $AnalysisRecordsTable extends AnalysisRecords
         DriftSqlType.string,
         data['${effectivePrefix}transform_json'],
       ),
+      ownerId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}owner_id'],
+      ),
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}created_at'],
@@ -258,6 +280,12 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
   /// regionParams, 톤 커브, 보정 설명). `StoredTransform`이 인코딩한다.
   /// null이면 v3 이전 기록 — 다시 열 때 분석을 한 번 더 돌려 채운다.
   final String? transformJson;
+
+  /// 이 기록을 만든 Instagram user_id. null이면 연결 없이(게스트로) 만든 기록이거나
+  /// v4 이전 기록이다. 연결하면 null 기록은 그 계정 것으로 넘어간다
+  /// ([LocalRecordsService.claimUnowned]). 다른 계정으로 연결할 때 이전 계정의
+  /// 기록을 가려내 지우는 데 쓴다.
+  final String? ownerId;
   final DateTime createdAt;
   const AnalysisRecord({
     required this.id,
@@ -267,6 +295,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
     required this.styleCategory,
     required this.colorTemperature,
     this.transformJson,
+    this.ownerId,
     required this.createdAt,
   });
   @override
@@ -282,6 +311,9 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
     map['color_temperature'] = Variable<String>(colorTemperature);
     if (!nullToAbsent || transformJson != null) {
       map['transform_json'] = Variable<String>(transformJson);
+    }
+    if (!nullToAbsent || ownerId != null) {
+      map['owner_id'] = Variable<String>(ownerId);
     }
     map['created_at'] = Variable<DateTime>(createdAt);
     return map;
@@ -300,6 +332,9 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
       transformJson: transformJson == null && nullToAbsent
           ? const Value.absent()
           : Value(transformJson),
+      ownerId: ownerId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(ownerId),
       createdAt: Value(createdAt),
     );
   }
@@ -317,6 +352,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
       styleCategory: serializer.fromJson<String>(json['styleCategory']),
       colorTemperature: serializer.fromJson<String>(json['colorTemperature']),
       transformJson: serializer.fromJson<String?>(json['transformJson']),
+      ownerId: serializer.fromJson<String?>(json['ownerId']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
     );
   }
@@ -331,6 +367,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
       'styleCategory': serializer.toJson<String>(styleCategory),
       'colorTemperature': serializer.toJson<String>(colorTemperature),
       'transformJson': serializer.toJson<String?>(transformJson),
+      'ownerId': serializer.toJson<String?>(ownerId),
       'createdAt': serializer.toJson<DateTime>(createdAt),
     };
   }
@@ -343,6 +380,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
     String? styleCategory,
     String? colorTemperature,
     Value<String?> transformJson = const Value.absent(),
+    Value<String?> ownerId = const Value.absent(),
     DateTime? createdAt,
   }) => AnalysisRecord(
     id: id ?? this.id,
@@ -356,6 +394,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
     transformJson: transformJson.present
         ? transformJson.value
         : this.transformJson,
+    ownerId: ownerId.present ? ownerId.value : this.ownerId,
     createdAt: createdAt ?? this.createdAt,
   );
   AnalysisRecord copyWithCompanion(AnalysisRecordsCompanion data) {
@@ -377,6 +416,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
       transformJson: data.transformJson.present
           ? data.transformJson.value
           : this.transformJson,
+      ownerId: data.ownerId.present ? data.ownerId.value : this.ownerId,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -391,6 +431,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
           ..write('styleCategory: $styleCategory, ')
           ..write('colorTemperature: $colorTemperature, ')
           ..write('transformJson: $transformJson, ')
+          ..write('ownerId: $ownerId, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -405,6 +446,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
     styleCategory,
     colorTemperature,
     transformJson,
+    ownerId,
     createdAt,
   );
   @override
@@ -418,6 +460,7 @@ class AnalysisRecord extends DataClass implements Insertable<AnalysisRecord> {
           other.styleCategory == this.styleCategory &&
           other.colorTemperature == this.colorTemperature &&
           other.transformJson == this.transformJson &&
+          other.ownerId == this.ownerId &&
           other.createdAt == this.createdAt);
 }
 
@@ -429,6 +472,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
   final Value<String> styleCategory;
   final Value<String> colorTemperature;
   final Value<String?> transformJson;
+  final Value<String?> ownerId;
   final Value<DateTime> createdAt;
   const AnalysisRecordsCompanion({
     this.id = const Value.absent(),
@@ -438,6 +482,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
     this.styleCategory = const Value.absent(),
     this.colorTemperature = const Value.absent(),
     this.transformJson = const Value.absent(),
+    this.ownerId = const Value.absent(),
     this.createdAt = const Value.absent(),
   });
   AnalysisRecordsCompanion.insert({
@@ -448,6 +493,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
     required String styleCategory,
     required String colorTemperature,
     this.transformJson = const Value.absent(),
+    this.ownerId = const Value.absent(),
     this.createdAt = const Value.absent(),
   }) : imagePath = Value(imagePath),
        analysisJson = Value(analysisJson),
@@ -461,6 +507,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
     Expression<String>? styleCategory,
     Expression<String>? colorTemperature,
     Expression<String>? transformJson,
+    Expression<String>? ownerId,
     Expression<DateTime>? createdAt,
   }) {
     return RawValuesInsertable({
@@ -471,6 +518,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
       if (styleCategory != null) 'style_category': styleCategory,
       if (colorTemperature != null) 'color_temperature': colorTemperature,
       if (transformJson != null) 'transform_json': transformJson,
+      if (ownerId != null) 'owner_id': ownerId,
       if (createdAt != null) 'created_at': createdAt,
     });
   }
@@ -483,6 +531,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
     Value<String>? styleCategory,
     Value<String>? colorTemperature,
     Value<String?>? transformJson,
+    Value<String?>? ownerId,
     Value<DateTime>? createdAt,
   }) {
     return AnalysisRecordsCompanion(
@@ -493,6 +542,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
       styleCategory: styleCategory ?? this.styleCategory,
       colorTemperature: colorTemperature ?? this.colorTemperature,
       transformJson: transformJson ?? this.transformJson,
+      ownerId: ownerId ?? this.ownerId,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -521,6 +571,9 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
     if (transformJson.present) {
       map['transform_json'] = Variable<String>(transformJson.value);
     }
+    if (ownerId.present) {
+      map['owner_id'] = Variable<String>(ownerId.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -537,6 +590,7 @@ class AnalysisRecordsCompanion extends UpdateCompanion<AnalysisRecord> {
           ..write('styleCategory: $styleCategory, ')
           ..write('colorTemperature: $colorTemperature, ')
           ..write('transformJson: $transformJson, ')
+          ..write('ownerId: $ownerId, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -565,6 +619,7 @@ typedef $$AnalysisRecordsTableCreateCompanionBuilder =
       required String styleCategory,
       required String colorTemperature,
       Value<String?> transformJson,
+      Value<String?> ownerId,
       Value<DateTime> createdAt,
     });
 typedef $$AnalysisRecordsTableUpdateCompanionBuilder =
@@ -576,6 +631,7 @@ typedef $$AnalysisRecordsTableUpdateCompanionBuilder =
       Value<String> styleCategory,
       Value<String> colorTemperature,
       Value<String?> transformJson,
+      Value<String?> ownerId,
       Value<DateTime> createdAt,
     });
 
@@ -620,6 +676,11 @@ class $$AnalysisRecordsTableFilterComposer
 
   ColumnFilters<String> get transformJson => $composableBuilder(
     column: $table.transformJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get ownerId => $composableBuilder(
+    column: $table.ownerId,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -673,6 +734,11 @@ class $$AnalysisRecordsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get ownerId => $composableBuilder(
+    column: $table.ownerId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -718,6 +784,9 @@ class $$AnalysisRecordsTableAnnotationComposer
     column: $table.transformJson,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get ownerId =>
+      $composableBuilder(column: $table.ownerId, builder: (column) => column);
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
@@ -767,6 +836,7 @@ class $$AnalysisRecordsTableTableManager
                 Value<String> styleCategory = const Value.absent(),
                 Value<String> colorTemperature = const Value.absent(),
                 Value<String?> transformJson = const Value.absent(),
+                Value<String?> ownerId = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
               }) => AnalysisRecordsCompanion(
                 id: id,
@@ -776,6 +846,7 @@ class $$AnalysisRecordsTableTableManager
                 styleCategory: styleCategory,
                 colorTemperature: colorTemperature,
                 transformJson: transformJson,
+                ownerId: ownerId,
                 createdAt: createdAt,
               ),
           createCompanionCallback:
@@ -787,6 +858,7 @@ class $$AnalysisRecordsTableTableManager
                 required String styleCategory,
                 required String colorTemperature,
                 Value<String?> transformJson = const Value.absent(),
+                Value<String?> ownerId = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
               }) => AnalysisRecordsCompanion.insert(
                 id: id,
@@ -796,6 +868,7 @@ class $$AnalysisRecordsTableTableManager
                 styleCategory: styleCategory,
                 colorTemperature: colorTemperature,
                 transformJson: transformJson,
+                ownerId: ownerId,
                 createdAt: createdAt,
               ),
           withReferenceMapper: (p0) => p0

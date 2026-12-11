@@ -9,7 +9,9 @@ import '../../../../core/network/api_client.dart';
 import '../../../../core/network/auth_events.dart';
 import '../../../../core/network/api_exception.dart';
 import '../../../../core/providers/style_profile_provider.dart';
+import '../../../../core/services/database.dart';
 import '../../../../core/services/firebase_service.dart';
+import '../../../../core/services/local_records_service.dart';
 import '../../../../core/services/storage_service.dart';
 import '../../data/repositories/auth_repository_impl.dart';
 import '../../domain/entities/instagram_auth.dart';
@@ -24,6 +26,8 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   return AuthRepositoryImpl(
     dio: ref.read(dioProvider),
     storage: ref.read(storageServiceProvider),
+    localRecords:
+        LocalRecordsService(database: ref.read(appDatabaseProvider)),
   );
 });
 

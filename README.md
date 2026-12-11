@@ -115,6 +115,23 @@ lib/
 
 - 앱은 Agent 서버에 `Authorization: Bearer <세션 토큰>`을 보낸다 (`AuthInterceptor`).
   서버 규칙은 `gamdo-agent/README.md`의 '인증' 참고 — 대표 사진 조회와 스타일 분석은 세션이 필수다.
+- 세션이 없으면 요청을 보내기 전에 먼저 받는다 (`SessionService.ensureSession`). Instagram을
+  연결했으면 사용자 세션(`/api/session`), 연결하지 않았으면 게스트 세션(`/api/session/guest`)이다.
+  받지 못하면 30초 동안은 다시 시도하지 않고 세션 없이 보낸다 (인증을 강제하지 않는 서버용).
+- 서버가 요청 횟수 제한(429 `rate_limited`)으로 거절하면 서버가 보낸 문장
+  ("… 12분 후 다시 시도해 주세요")을 그대로 보여 준다 (`ApiException.userMessage`).
+
+## 기기에 남는 기록
+
+분석 기록은 기기의 Drift DB(`gamdo.db`)와 `Documents/photos`의 원본·썸네일 파일이다.
+기록마다 만든 계정(`ownerId`, Instagram user_id)을 남긴다 — 연결 없이 만든 기록은 null이다.
+정리는 `LocalRecordsService`가 한다.
+
+- **Instagram 연결 해제** — 서버·Firebase 데이터와 함께 기기의 기록·사진을 모두 지운다.
+  서버가 응답하지 않아도 기기 쪽은 지운다. 갤러리에 저장한 사진은 앱 밖이라 남는다.
+- **연결** — 연결 전에 만든 기록(주인 없음)은 그 계정 것이 된다. 다른 계정의 기록이 남아
+  있으면(토큰 만료로 끊긴 뒤 다른 계정으로 연결) 지운다.
+- **토큰 만료로 연결이 끊긴 경우** — 기록을 지우지 않는다. 같은 계정으로 다시 연결하면 그대로 보인다.
 - 네트워크 로그(Dio `LogInterceptor`)는 **디버그 빌드에서만** 켜지고, 요청 주소와 오류만 남긴다.
   헤더(세션 토큰)와 본문(사진 base64, Instagram 토큰)은 남기지 않으며, 주소에 실린
   `access_token=` 같은 값은 `redactTokens`로 `***` 처리한다 (`lib/core/network/api_client.dart`).

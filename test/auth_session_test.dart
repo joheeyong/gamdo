@@ -51,6 +51,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     storage = StorageService();
+    SessionService.resetForTesting();
   });
 
   group('StorageService Instagram 토큰', () {
@@ -238,14 +239,23 @@ void main() {
       expect(adapter.requests[1].headers['Authorization'], isNull);
     });
 
-    test('세션이 없으면 기존 app_token을 보낸다', () async {
+    test('세션을 받을 수 없는 서버(구버전)면 기존 app_token을 보낸다', () async {
       await storage.setAppToken('app');
-      final adapter = _FakeAdapter((_) => (200, {'success': true}));
+      final adapter = _FakeAdapter((o) =>
+          o.uri.path == SessionService.guestSessionPath
+              ? (404, {'detail': 'Not Found'})
+              : (200, {'success': true}));
       final dio = _dioWith(adapter)
-        ..interceptors.add(AuthInterceptor(storage: storage));
+        ..interceptors.add(AuthInterceptor(
+          storage: storage,
+          sessionService:
+              SessionService(storage: storage, dio: _dioWith(adapter)),
+        ));
 
       await dio.get('$_agent/api/x');
-      expect(adapter.requests.single.headers['Authorization'], 'Bearer app');
+      expect(adapter.requests.map((r) => r.uri.path),
+          [SessionService.guestSessionPath, '/api/x']);
+      expect(adapter.requests.last.headers['Authorization'], 'Bearer app');
     });
 
     test('401 session_invalid → 재발급 후 원요청을 1회 재시도', () async {
