@@ -59,9 +59,27 @@ class _TransformScreenState extends ConsumerState<TransformScreen> {
   /// 오류 화면의 '다시 시도'가 되풀이할 동작 (열기 또는 다시 분석).
   late Future<void> Function() _retry = _open;
 
+  /// dispose에서는 ref를 쓸 수 없어 미리 잡아 둔다.
+  late final TransformNotifier _notifier;
+
+  @override
+  void dispose() {
+    // 위젯 트리가 잠긴 동안에는 provider를 바꿀 수 없어 한 박자 미룬다.
+    final notifier = _notifier;
+    Future.microtask(() {
+      try {
+        notifier.releaseSourceCache();
+      } catch (_) {
+        // 앱이 닫히는 중이라 provider가 이미 정리됐다
+      }
+    });
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    _notifier = ref.read(transformProvider.notifier);
     _imageFile = File(widget.imagePath);
     _analysis = jsonDecode(widget.analysisJson) as Map<String, dynamic>;
     _recordId = widget.recordId;

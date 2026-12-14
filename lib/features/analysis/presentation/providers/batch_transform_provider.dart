@@ -1,6 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:developer' as developer;
 
 import 'package:dio/dio.dart';
@@ -15,6 +15,10 @@ import '../../../settings/presentation/providers/settings_provider.dart';
 import '../../di/analysis_providers.dart';
 import '../../../../core/services/analytics_service.dart';
 
+/// 결과 사진을 내려 둘 폴더의 부모 (테스트에서 바꿔 끼운다).
+final batchResultBaseDirProvider =
+    Provider<Future<Directory> Function()>((ref) => getTemporaryDirectory);
+
 enum BatchStatus {
   idle,
   processing,
@@ -26,18 +30,22 @@ enum BatchStatus {
 
 class BatchItemResult {
   final File originalFile;
-  final Uint8List? transformedBytes;
+
+  /// 변형 결과 (임시 폴더의 JPEG). 예전에는 모든 사진의 결과를 전체 화질
+  /// 바이트로 메모리에 들고 있어, 장수가 많으면 오래된 기기에서 앱이 죽을 수
+  /// 있었다. 파일로 내려 두고 화면에 보이는 것만 읽는다.
+  final File? transformedFile;
   final Map<String, dynamic>? analysis;
   final String? errorMessage;
 
   const BatchItemResult({
     required this.originalFile,
-    this.transformedBytes,
+    this.transformedFile,
     this.analysis,
     this.errorMessage,
   });
 
-  bool get isSuccess => transformedBytes != null;
+  bool get isSuccess => transformedFile != null;
 }
 
 class BatchTransformState {
@@ -79,6 +87,11 @@ class BatchTransformState {
 }
 
 class BatchTransformNotifier extends Notifier<BatchTransformState> {
+  /// 한 번에 변형할 수 있는 사진 수. 한 장마다 AI 분석 한 번이 들어간다.
+  static const maxPhotos = 10;
+
+  static const _resultDirName = 'gamdo_batch';
+
   /// 실행 세대. reset()이나 새 startBatch()가 올리면, 이전 루프는 자기 세대가
   /// 아님을 보고 state 쓰기·다음 요청을 멈춘다.
   int _generation = 0;
@@ -94,10 +107,41 @@ class BatchTransformNotifier extends Notifier<BatchTransformState> {
     _generation++;
     _cancelToken?.cancel('batch cancelled');
     _cancelToken = null;
+    // 이전 배치의 결과 파일은 더 볼 일이 없다
+    try {
+      unawaited(_deleteFiles([
+        for (final r in state.results)
+          if (r.transformedFile != null) r.transformedFile!,
+      ]));
+    } catch (_) {
+      // provider가 정리되는 중이라 상태를 읽을 수 없다 — 다음 배치가
+      // 시작할 때 폴더째 지운다.
+    }
+  }
+
+  static Future<void> _deleteFiles(List<File> files) async {
+    for (final f in files) {
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {
+        // 임시 파일 정리 실패는 무시
+      }
+    }
+  }
+
+  /// 결과 폴더를 준비한다. 앱이 중간에 죽어 남은 예전 결과는 여기서 지운다.
+  Future<Directory> _prepareResultDir() async {
+    final base = await ref.read(batchResultBaseDirProvider)();
+    final dir = Directory(p.join(base.path, _resultDirName));
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
+    return dir.create(recursive: true);
   }
 
   /// 배치 처리 시작: 여러 장의 사진을 순차적으로 분석+변형
   Future<void> startBatch(List<File> files) async {
+    if (files.length > maxPhotos) files = files.sublist(0, maxPhotos);
     _cancelRunning();
     final generation = _generation;
     final cancelToken = CancelToken();
@@ -136,6 +180,13 @@ class BatchTransformNotifier extends Notifier<BatchTransformState> {
     final styleProfile = await resolveRequestStyleProfile(ref);
     if (isStale()) return;
 
+    // 폴더 준비는 첫 분석과 나란히 돌린다 (분석 시작을 늦추지 않는다).
+    final Future<Directory?> resultDirReady =
+        _prepareResultDir().then<Directory?>((d) => d).catchError((Object e) {
+      developer.log('Batch result dir failed: $e', name: 'BatchTransform');
+      return null;
+    });
+
     final results = <BatchItemResult>[];
 
     for (int i = 0; i < files.length; i++) {
@@ -157,11 +208,33 @@ class BatchTransformNotifier extends Notifier<BatchTransformState> {
         final analysis = result.fullResult['analysis'] as Map<String, dynamic>?;
 
         if (imageB64 != null) {
-          results.add(BatchItemResult(
-            originalFile: files[i],
-            transformedBytes: base64Decode(imageB64),
-            analysis: analysis,
-          ));
+          File? saved;
+          final resultDir = await resultDirReady;
+          if (resultDir != null) {
+            try {
+              saved = await File(
+                p.join(resultDir.path, '${generation}_$i.jpg'),
+              ).writeAsBytes(base64Decode(imageB64));
+            } catch (e) {
+              developer.log('Batch item $i write failed: $e',
+                  name: 'BatchTransform');
+            }
+          }
+          if (isStale()) {
+            // 쓰는 사이 화면을 나갔다 — 방금 쓴 파일을 남기지 않는다
+            if (saved != null) unawaited(_deleteFiles([saved]));
+            return;
+          }
+          results.add(saved != null
+              ? BatchItemResult(
+                  originalFile: files[i],
+                  transformedFile: saved,
+                  analysis: analysis,
+                )
+              : BatchItemResult(
+                  originalFile: files[i],
+                  errorMessage: '결과 사진을 보관하지 못했습니다',
+                ));
         } else {
           results.add(BatchItemResult(
             originalFile: files[i],
@@ -187,7 +260,7 @@ class BatchTransformNotifier extends Notifier<BatchTransformState> {
     if (isStale()) return;
     if (identical(_cancelToken, cancelToken)) _cancelToken = null;
     final successCount =
-        results.where((r) => r.transformedBytes != null).length;
+        results.where((r) => r.isSuccess).length;
     AnalyticsService.instance.batchComplete(
       successCount: successCount,
       failCount: results.length - successCount,
@@ -216,20 +289,12 @@ class BatchTransformNotifier extends Notifier<BatchTransformState> {
     int savedCount = 0;
 
     try {
-      final tempDir = await getTemporaryDirectory();
-
       for (int i = 0; i < state.results.length; i++) {
-        final result = state.results[i];
-        if (result.transformedBytes == null) continue;
+        final file = state.results[i].transformedFile;
+        if (file == null) continue;
 
         try {
-          final savePath = p.join(
-            tempDir.path,
-            'batch_${DateTime.now().millisecondsSinceEpoch}_$i.jpg',
-          );
-          await File(savePath).writeAsBytes(result.transformedBytes!);
-          await Gal.putImage(savePath, album: 'Gamdo');
-          await File(savePath).delete();
+          await Gal.putImage(file.path, album: 'Gamdo');
           savedCount++;
           // 저장 중 화면을 나가 reset됐다면 남은 사진은 저장하지 않는다.
           if (generation != _generation) return savedCount;

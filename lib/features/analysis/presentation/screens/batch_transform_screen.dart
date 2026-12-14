@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -146,7 +145,7 @@ class _BatchTransformScreenState extends ConsumerState<BatchTransformScreen> {
               flex: 5,
               child: _BatchBeforeAfterView(
                 originalFile: currentResult.originalFile,
-                transformedBytes: currentResult.transformedBytes,
+                transformedFile: currentResult.transformedFile,
                 dividerPosition: _dividerPosition,
                 errorMessage: currentResult.errorMessage,
                 onDividerChanged: (pos) {
@@ -357,14 +356,14 @@ class _ProgressBar extends StatelessWidget {
 
 class _BatchBeforeAfterView extends StatelessWidget {
   final File originalFile;
-  final Uint8List? transformedBytes;
+  final File? transformedFile;
   final double dividerPosition;
   final String? errorMessage;
   final ValueChanged<double> onDividerChanged;
 
   const _BatchBeforeAfterView({
     required this.originalFile,
-    required this.transformedBytes,
+    required this.transformedFile,
     required this.dividerPosition,
     this.errorMessage,
     required this.onDividerChanged,
@@ -418,9 +417,9 @@ class _BatchBeforeAfterView extends StatelessWidget {
           },
           child: Stack(
             children: [
-              if (transformedBytes != null)
+              if (transformedFile != null)
                 Positioned.fill(
-                  child: Image.memory(transformedBytes!,
+                  child: Image.file(transformedFile!,
                       fit: BoxFit.contain, gaplessPlayback: true),
                 )
               else
@@ -561,15 +560,18 @@ class _ThumbnailStrip extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   // 변형된 이미지 또는 원본
-                  result.transformedBytes != null
-                      ? Image.memory(
-                          result.transformedBytes!,
+                  // 작은 칸이라 줄여서 읽는다 (전체 화질로 풀면 장당 수십 MB)
+                  result.transformedFile != null
+                      ? Image.file(
+                          result.transformedFile!,
                           fit: BoxFit.cover,
                           gaplessPlayback: true,
+                          cacheWidth: 240,
                         )
                       : Image.file(
                           result.originalFile,
                           fit: BoxFit.cover,
+                          cacheWidth: 240,
                         ),
                   // 실패 표시
                   if (!result.isSuccess)

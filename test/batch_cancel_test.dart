@@ -51,6 +51,12 @@ _Result _ok() => (
     );
 
 void main() {
+  late Directory tmp;
+  setUp(() => tmp = Directory.systemTemp.createTempSync('gamdo_batch_test'));
+  tearDown(() {
+    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+  });
+
   late _FakeRepo repo;
   late ProviderContainer container;
 
@@ -59,6 +65,7 @@ void main() {
     repo = _FakeRepo();
     container = ProviderContainer(overrides: [
       analysisRepositoryDIProvider.overrideWithValue(repo),
+      batchResultBaseDirProvider.overrideWithValue(() async => tmp),
     ]);
   });
   tearDown(() => container.dispose());
@@ -128,6 +135,7 @@ void main() {
     SharedPreferences.setMockInitialValues({'skin_retouch_enabled': false});
     container = ProviderContainer(overrides: [
       analysisRepositoryDIProvider.overrideWithValue(repo),
+      batchResultBaseDirProvider.overrideWithValue(() async => tmp),
     ]);
     run = notifier().startBatch([File('b.jpg')]);
     await Future<void>.delayed(Duration.zero);
@@ -144,6 +152,7 @@ void main() {
     final repo = _FakeRepo();
     final c = ProviderContainer(overrides: [
       analysisRepositoryDIProvider.overrideWithValue(repo),
+      batchResultBaseDirProvider.overrideWithValue(() async => tmp),
     ]);
     addTearDown(c.dispose);
     final run = c.read(batchTransformProvider.notifier).startBatch([File('a.jpg')]);
@@ -160,6 +169,7 @@ void main() {
     final repo = _FakeRepo();
     final c = ProviderContainer(overrides: [
       analysisRepositoryDIProvider.overrideWithValue(repo),
+      batchResultBaseDirProvider.overrideWithValue(() async => tmp),
     ]);
     addTearDown(c.dispose);
     c.read(userStyleProfileProvider.notifier).state = {
@@ -173,5 +183,65 @@ void main() {
     expect(repo.styleProfiles.single,
         {'trendCategory': 'soft_pastel', 'styleSource': 'manual'});
     expect(c.read(userStyleProfileProvider), {'trendCategory': 'clean_minimal'});
+  });
+
+  List<File> resultFiles() {
+    final dir = Directory('${tmp.path}/gamdo_batch');
+    return dir.existsSync() ? dir.listSync().whereType<File>().toList() : [];
+  }
+
+  test('결과는 메모리가 아니라 파일로 두고, reset하면 지운다', () async {
+    final run = notifier().startBatch([File('a.jpg'), File('b.jpg')]);
+    await Future<void>.delayed(Duration.zero);
+    repo.calls[0].c.complete(_ok());
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    repo.calls[1].c.complete(_ok());
+    await run;
+
+    final state = container.read(batchTransformProvider);
+    expect(state.status, BatchStatus.reviewing);
+    expect(state.results, hasLength(2));
+    for (final r in state.results) {
+      expect(r.transformedFile!.existsSync(), isTrue);
+      expect(r.transformedFile!.readAsBytesSync(), [0, 0, 0]); // 'AAAA'
+    }
+    expect(resultFiles(), hasLength(2));
+
+    notifier().reset();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(resultFiles(), isEmpty);
+  });
+
+  test('새 배치를 시작하면 이전에 남은 결과 파일을 지운다', () async {
+    final stale = File('${tmp.path}/gamdo_batch/old.jpg')
+      ..createSync(recursive: true);
+    final run = notifier().startBatch([File('a.jpg')]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    repo.calls.single.c.complete(_ok());
+    await run;
+    expect(stale.existsSync(), isFalse);
+    expect(resultFiles(), hasLength(1));
+  });
+
+  test('응답 뒤 파일을 쓰는 사이 나가면 그 파일을 남기지 않는다', () async {
+    final run = notifier().startBatch([File('a.jpg')]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    repo.calls.single.c.complete(_ok());
+    notifier().reset(); // 응답 처리보다 먼저 나간다
+    await run;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(container.read(batchTransformProvider).results, isEmpty);
+    expect(resultFiles(), isEmpty);
+  });
+
+  test('한 번에 ${BatchTransformNotifier.maxPhotos}장까지만 받는다', () async {
+    final files = [for (var i = 0; i < 25; i++) File('$i.jpg')];
+    final run = notifier().startBatch(files);
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(batchTransformProvider).totalCount,
+        BatchTransformNotifier.maxPhotos);
+    notifier().reset();
+    repo.calls.first.c.complete(_ok());
+    await run;
   });
 }

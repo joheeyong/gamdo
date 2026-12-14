@@ -16,6 +16,7 @@ import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/insta_ui.dart';
 import '../../../analysis/domain/entities/analysis_job_progress.dart';
 import '../../../analysis/presentation/providers/analysis_provider.dart';
+import '../../../analysis/presentation/providers/batch_transform_provider.dart';
 import '../../../analysis/presentation/providers/transform_provider.dart';
 import '../../../settings/presentation/providers/settings_provider.dart';
 import '../../../settings/presentation/widgets/edit_style_picker.dart';
@@ -53,8 +54,13 @@ class _PhotoUploadScreenState extends ConsumerState<PhotoUploadScreen> {
 
   Future<void> _pickMultiple() async {
     final imageService = ref.read(imageServiceProvider);
-    final files = await imageService.pickMultipleFromGallery();
+    const max = BatchTransformNotifier.maxPhotos;
+    var files = await imageService.pickMultipleFromGallery(limit: max);
     if (files.isEmpty || !mounted) return;
+    if (files.length > max) {
+      files = files.sublist(0, max);
+      showInstaToast(context, '한 번에 $max장까지 변형할 수 있어요. 앞의 $max장만 진행합니다');
+    }
     await _maybePromptEditStyle();
     if (!mounted) return;
     context.push(AppRoutes.batchTransform, extra: {'imageFiles': files});

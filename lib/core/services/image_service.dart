@@ -28,8 +28,11 @@ class ImageService {
     return File(image.path);
   }
 
-  Future<List<File>> pickMultipleFromGallery() async {
+  /// [limit]은 2 이상일 때만 넘긴다 (선택기가 1을 받지 않는다). 기기에 따라
+  /// 선택기가 한도를 지키지 않을 수 있어 호출한 쪽도 장수를 확인해야 한다.
+  Future<List<File>> pickMultipleFromGallery({int? limit}) async {
     final List<XFile> images = await _picker.pickMultiImage(
+      limit: (limit != null && limit >= 2) ? limit : null,
       maxWidth: ApiConstants.maxImageSize.toDouble(),
       maxHeight: ApiConstants.maxImageSize.toDouble(),
     );

@@ -619,7 +619,25 @@ class _RecordImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final file = File(path);
     if (file.existsSync()) {
-      return Image.file(file, fit: BoxFit.cover);
+      // 카드 크기에 맞춰 줄여서 읽는다. 썸네일이 없는 옛 기록은 원본(최대
+      // 2560px)이 그대로 풀려 한 장에 수십 MB를 썼다.
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          // BoxFit.cover는 카드보다 크게 그릴 수 있어(세로 카드에 가로 사진)
+          // 긴 변 기준으로 여유를 둔다. 썸네일(1080px)보다 크게는 읽지 않는다.
+          final side = constraints.biggest.longestSide;
+          final px = side.isFinite
+              ? (side * MediaQuery.devicePixelRatioOf(context) * 1.5).round()
+              : 1080;
+          return Image.file(
+            file,
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: px.clamp(64, 1080),
+          );
+        },
+      );
     }
     return Container(
       color: context.instaDivider,

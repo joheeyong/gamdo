@@ -226,6 +226,8 @@ class TransformState {
     // 빈 문자열을 넘기면 지운다 (copyWith는 null로 되돌릴 수 없다)
     String? refineComment,
     String? refineUnsupported,
+    // true면 원본 전체 크기 base64를 내려놓는다
+    bool dropFullCache = false,
   }) {
     String? note(String? next, String? prev) =>
         next == null ? prev : (next.isEmpty ? null : next);
@@ -236,7 +238,8 @@ class TransformState {
       transformedImageBytes: transformedImageBytes ?? this.transformedImageBytes,
       referenceImages: referenceImages ?? this.referenceImages,
       errorMessage: errorMessage,
-      cachedFullBase64: cachedFullBase64 ?? this.cachedFullBase64,
+      cachedFullBase64:
+          dropFullCache ? null : (cachedFullBase64 ?? this.cachedFullBase64),
       cachedPreviewBase64: cachedPreviewBase64 ?? this.cachedPreviewBase64,
       paramsComment: paramsComment ?? this.paramsComment,
       autoEdits: autoEdits ?? this.autoEdits,
@@ -301,6 +304,20 @@ class TransformNotifier extends Notifier<TransformState> {
   /// [token]의 요청이 아직 유효한지 — 취소됐거나 새 요청에 밀렸으면 false.
   bool _isCurrent(CancelToken token) =>
       !token.isCancelled && identical(token, _autoTransformCancelToken);
+
+  /// 변형 화면을 나갈 때 원본 전체 크기 base64(수 MB)를 내려놓는다.
+  ///
+  /// provider가 전역이라 그대로 두면 다음 사진을 열 때까지 메모리에 남는다.
+  /// 결과 사진과 미리보기용 작은 사본은 남겨, 같은 사진으로 돌아오면 다시
+  /// 그리지 않고 슬라이더도 그대로 빠르다. 전체 크기 사본이 다시 필요하면
+  /// (저장·얼굴/체형 보정) 원본 파일에서 같은 방법으로 다시 만든다.
+  void releaseSourceCache() {
+    if (state.cachedFullBase64 == null) return;
+    state = state.copyWith(
+      dropFullCache: true,
+      errorMessage: state.errorMessage,
+    );
+  }
 
   void updateParamsOnly(TransformParams params) {
     state = state.copyWith(params: params);
